@@ -1,52 +1,58 @@
-pipeline {
-    agent any
+import java.text.SimpleDateFormat
+import groovy.json.JsonSlurper
+import groovy.json.JsonOutput
+import hudson.nodel.*
 
-    parameters {
-        string(name: 'IMAGE_NAME', defaultValue: 'java-app', description: 'Docker Image')
-        string(name: 'IMAGE_TAG', defaultValue: 'v1', description: 'Tag')
-        string(name: 'PORT', defaultValue: '8080', description: 'Port')
+node {
+
+    def IMAGE_NAME = "java-app"
+    def TAG = "latest"
+
+    stage('Checkout') {
+        echo "Cloning source code..."
+        git branch: 'main',
+            url: 'https://github.com/your-repo/java-app.git',
+            credentialsId: 'git-credentials-id'
     }
 
-    environment {
-        CONTAINER = "java-app-container"
+    stage('Build (Skip Tests)') {
+        echo "Building application with Maven..."
+        sh 'mvn clean package -DskipTests'
     }
 
-    stages {
+    stage('SonarQube Analysis') {
+        echo "Running SonarQube analysis..."
 
-        stage('Checkout') {
-            steps {
-                git 'https://github.com/RohanBokefode/java-app.git'
-            }
-        }
-
-        stage('Build') {
-            steps {
-                bat 'mvn clean package'
-            }
-        }
-
-        stage('Docker Build') {
-            steps {
-                bat 'docker build -t %IMAGE_NAME%:%IMAGE_TAG% .'
-            }
-        }
-
-        stage('Remove Old Container') {
-            steps {
-                bat 'docker rm -f %CONTAINER% || exit 0'
-            }
-        }
-
-        stage('Run Container') {
-            steps {
-                bat 'docker run -d -p %PORT%:8080 --name %CONTAINER% %IMAGE_NAME%:%IMAGE_TAG%'
-            }
-        }
-
-        stage('Logs') {
-            steps {
-                bat 'docker logs %CONTAINER%'
-            }
+        withSonarQubeEnv('sonarqube-server') {
+            sh '''
+            mvn sonar:sonar \
+            -Dsonar.projectKey=java-app \
+            -Dsonar.projectName=java-app
+            '''
         }
     }
+
+    stage('Quality Gate') {
+        echo "Waiting for Quality Gate result..."
+
+        timeout(time: 5, unit: 'MINUTES') {
+            waitForQualityGate abortPipeline: true
+        }
+    }
+
+    stage('Build Docker Image') {
+        echo "Building Docker image..."
+
+        sh "docker build -t ${IMAGE_NAME}:${TAG} ."
+    }
+
+    stage('Run Docker Container') {
+        echo "Running container..."
+
+        sh """
+        docker rm -f java-app-container || true
+        docker run -d -p 8080:8080 --name java-app-container ${IMAGE_NAME}:${TAG}
+        """
+    }
+    
 }
